@@ -42,7 +42,7 @@ from urllib.parse import urlsplit
 
 import requests
 
-from paths import ICAL_URL_PATH
+from paths import ICAL_URL_PATH, prepare as prepare_directories
 
 # ── Paste your secret iCal addresses here, one per calendar ──────────
 # Either a bare URL or ("Label", "URL") — the label is what the event
@@ -217,19 +217,29 @@ def _nothing_configured() -> str:
     if sidecar.is_file():
         return (f"{sidecar} exists but holds no usable address — each line "
                 f"needs to be a full https:// URL, or 'Label = https://…'")
+    # The flat layout that predates secrets/ kept this file in the project
+    # root, which is also where the old README pointed. paths.prepare()
+    # rehomes it, but only when something calls it.
+    legacy = sidecar.parent.parent / sidecar.name
+    if legacy.is_file():
+        return (f"found {legacy} — the old location. It belongs in "
+                f"{sidecar}; run `py collector.py` once to move it there, "
+                f"or move it yourself")
     # Windows hides known extensions, so "New → Text Document" and typing
     # calendar_url.txt produces calendar_url.txt.txt, which looks right in
     # Explorer and is invisible to us.
-    try:
-        near = sorted(p.name for p in sidecar.parent.glob(sidecar.stem + "*")
-                      if p.name != sidecar.name)
-    except OSError:
-        near = []
-    if near:
-        return (f"no {sidecar.name} in {sidecar.parent}, but it holds "
-                f"{', '.join(near)} — Windows hides known extensions, so "
-                f"check for a doubled .txt")
-    return "no iCal URL set yet"
+    for folder in (sidecar.parent, legacy.parent):
+        try:
+            near = sorted(p.name for p in folder.glob(sidecar.stem + "*")
+                          if p.name != sidecar.name)
+        except OSError:
+            near = []
+        if near:
+            return (f"no {sidecar.name} in {folder}, but it holds "
+                    f"{', '.join(near)} — Windows hides known extensions, so "
+                    f"check for a doubled .txt")
+    return (f"no iCal URL set yet — nothing in {sidecar}, and nothing in "
+            f"{legacy.parent} either")
 
 
 def _configured_entries():
@@ -833,4 +843,15 @@ def _fetch_advice(error: str, url: str = "") -> str:
 
 
 if __name__ == "__main__":
+    # The same rehoming collector.py does on every run. Without it this
+    # diagnostic and the real run disagreed about where calendar_url.txt
+    # lives: the collector migrates one left in the project root, while
+    # `py calendar_feed.py` only ever looked in secrets/ and reported a file
+    # plainly on disk as "no iCal URL set yet". A diagnostic that contradicts
+    # the thing it is diagnosing is worse than no diagnostic.
+    try:
+        for name, destination in prepare_directories():
+            print(f"  moved ... {name} → {destination}")
+    except OSError as e:
+        print(f"  note .... could not tidy the project folders: {e}")
     sys.exit(check())

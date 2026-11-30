@@ -618,9 +618,41 @@ def test_a_doubled_txt_extension_is_called_out(monkeypatch, tmp_path):
 
 
 def test_a_genuinely_absent_sidecar_still_reads_as_not_set(monkeypatch, tmp_path):
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
     monkeypatch.setattr(calendar_feed, "ICAL_URL", calendar_feed.PLACEHOLDER)
     monkeypatch.setattr(calendar_feed, "ICAL_URLS", [])
-    monkeypatch.setattr(calendar_feed, "ICAL_URL_PATH", tmp_path / "calendar_url.txt")
+    monkeypatch.setattr(calendar_feed, "ICAL_URL_PATH", secrets / "calendar_url.txt")
 
     with pytest.raises(calendar_feed.CalendarSetupNeeded, match="no iCal URL set yet"):
+        calendar_feed.resolve_feeds()
+
+
+def test_the_old_flat_location_is_named_not_called_missing(monkeypatch, tmp_path):
+    """The layout that predates secrets/ kept calendar_url.txt in the project
+    root, and so did the README. paths.prepare() rehomes it, but anything that
+    reads the feed without calling prepare() used to report a file plainly on
+    disk as "no iCal URL set yet"."""
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    (tmp_path / "calendar_url.txt").write_text("https://example.com/f.ics\n",
+                                               encoding="utf-8")
+    monkeypatch.setattr(calendar_feed, "ICAL_URL", calendar_feed.PLACEHOLDER)
+    monkeypatch.setattr(calendar_feed, "ICAL_URLS", [])
+    monkeypatch.setattr(calendar_feed, "ICAL_URL_PATH", secrets / "calendar_url.txt")
+
+    with pytest.raises(calendar_feed.CalendarSetupNeeded, match="the old location"):
+        calendar_feed.resolve_feeds()
+
+
+def test_a_doubled_extension_in_the_old_location_is_found_too(monkeypatch, tmp_path):
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    (tmp_path / "calendar_url.txt.txt").write_text("https://example.com/f.ics\n",
+                                                   encoding="utf-8")
+    monkeypatch.setattr(calendar_feed, "ICAL_URL", calendar_feed.PLACEHOLDER)
+    monkeypatch.setattr(calendar_feed, "ICAL_URLS", [])
+    monkeypatch.setattr(calendar_feed, "ICAL_URL_PATH", secrets / "calendar_url.txt")
+
+    with pytest.raises(calendar_feed.CalendarSetupNeeded, match="doubled .txt"):
         calendar_feed.resolve_feeds()
