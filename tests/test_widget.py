@@ -17,7 +17,7 @@ from PyQt6.QtWidgets import QApplication
 
 import dashboard_widget as dw
 from habit_store import HabitStore
-from journal_store import JournalStore
+from journal_store import JournalStore, JournalUnavailable
 from todo_store import TodoStore
 
 
@@ -960,3 +960,43 @@ def test_typing_queues_a_debounced_save_when_on(qapp, monkeypatch):
 
     assert window._notes_timer.isActive() is True
     window.close()
+
+
+# ── the journal panel has to be able to recover ──────────────────────
+
+def test_a_missing_orgparse_greys_the_journal_panel(widget, monkeypatch):
+    monkeypatch.setattr(widget.journal, "read_entry", lambda d: (_ for _ in ()).throw(
+        JournalUnavailable("journal needs orgparse")))
+
+    widget._reload_journal()
+
+    assert widget.journal_body.isEnabled() is False
+    assert widget.journal_save_btn.isEnabled() is False
+    assert widget.journal_history_btn.isEnabled() is False
+    assert "orgparse" in widget.journal_status.text()
+
+
+def test_the_journal_panel_comes_back_once_a_read_works(widget, monkeypatch):
+    """_disable_journal used to be a one-way door, so a panel greyed out at
+    startup stayed dead for the whole process even after the cause was fixed
+    — which read as "I installed orgparse and nothing changed"."""
+    monkeypatch.setattr(widget.journal, "read_entry", lambda d: (_ for _ in ()).throw(
+        JournalUnavailable("journal needs orgparse")))
+    widget._reload_journal()
+    assert widget.journal_body.isEnabled() is False
+
+    monkeypatch.setattr(widget.journal, "read_entry", lambda d: None)
+    widget._reload_journal()
+
+    assert widget.journal_body.isEnabled() is True
+    assert widget.journal_save_btn.isEnabled() is True
+    assert widget.journal_history_btn.isEnabled() is True
+    assert widget.journal_status.text() == "no entry yet today."
+
+
+def test_the_orgparse_message_asks_for_a_restart():
+    """The import runs once at module load, so installing the package under a
+    running dashboard cannot take effect until it starts again."""
+    import journal_store
+
+    assert "restart" in journal_store.MISSING_ORGPARSE

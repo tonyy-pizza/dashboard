@@ -50,8 +50,11 @@ MAX_RATING = 10.0
 # Windows launcher's default install, which is not necessarily the one running
 # the widget — so following that hint could install orgparse somewhere the
 # journal still can't see it, and the panel would repeat the same message.
+# The restart matters: `import orgparse` runs once when this module loads, so
+# installing it under a running dashboard cannot take effect until the widget
+# starts again — which looks exactly like the install not having worked.
 MISSING_ORGPARSE = (f'journal needs orgparse — run: "{sys.executable}" '
-                    f'-m pip install orgparse')
+                    f'-m pip install orgparse, then restart the dashboard')
 
 
 class JournalUnavailable(RuntimeError):

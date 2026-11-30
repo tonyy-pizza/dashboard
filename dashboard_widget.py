@@ -1798,6 +1798,11 @@ class DashboardWidget(QWidget):
         except Exception as e:
             self.journal_status.setText(f"could not read journal.org: {soft_wrap(e)}")
             return
+        # A read that works clears an earlier failure. _disable_journal used to
+        # be a one-way door: nothing re-enabled the controls, so the panel
+        # stayed greyed for the life of the process even once the cause was
+        # gone, and ↻ could not bring it back.
+        self._enable_journal()
         if entry is None:
             self.journal_body.setPlainText("")
             self.rating_input.setValue(0.0)
@@ -1815,6 +1820,14 @@ class DashboardWidget(QWidget):
         self.journal_save_btn.setEnabled(False)
         self.journal_history_btn.setEnabled(False)
         self.journal_status.setText(message)
+
+    def _enable_journal(self):
+        """Undo _disable_journal. Only called once a read has actually worked,
+        so the controls are never handed back while they would still fail."""
+        self.journal_body.setEnabled(True)
+        self.rating_input.setEnabled(True)
+        self.journal_save_btn.setEnabled(True)
+        self.journal_history_btn.setEnabled(True)
 
     def _save_journal(self):
         rating = self.rating_input.value()
