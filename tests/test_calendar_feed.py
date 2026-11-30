@@ -522,3 +522,38 @@ def test_the_same_address_listed_twice_is_read_once(monkeypatch, tmp_path):
     monkeypatch.setattr(calendar_feed, "ICAL_URL_PATH", sidecar)
 
     assert len(calendar_feed.resolve_feeds()) == 1
+
+
+def test_three_calendars_with_a_shared_one_in_the_middle():
+    """The real shape: your own Google calendar, a published Outlook feed, and
+    a Google calendar shared with other people. The team event sits on both
+    your own calendar and the shared one, so it must still draw once — and the
+    shared feed is the one most likely to go stale, so losing it must not take
+    the other two with it."""
+    team_event = timed("team sync", "20260812T100000", "20260812T110000",
+                       extra="UID:team-1\n")
+    feeds = [
+        ("Google", ics(timed("dentist", "20260811T140000", "20260811T150000",
+                             extra="UID:g1\n"), team_event)),
+        ("Outlook", ics(timed("1:1", "20260810T090000", "20260810T093000",
+                              extra="UID:o1\n"))),
+        ("Team", ics(team_event, timed("retro", "20260813T160000",
+                                       "20260813T170000", extra="UID:t2\n"))),
+    ]
+
+    payload = collect_feeds(*feeds)
+    days = days_of(payload)
+
+    assert [e["summary"] for e in days["2026-08-12"]] == ["team sync"]
+    assert days["2026-08-12"][0]["calendar"] == "Google"   # first feed wins
+    assert [f["events_drawn"] for f in payload["feeds"]] == [2, 1, 1]
+    assert "error" not in payload and "notice" not in payload
+
+    # the shared feed going unreachable leaves the other two on screen
+    feeds[2] = ("Team", GARBLED)
+    degraded = collect_feeds(*feeds)
+
+    assert "error" not in degraded
+    assert "1 of 3 calendars could not be read" in degraded["notice"]
+    assert sorted(e["summary"] for d in degraded["days"] for e in d["events"]) == [
+        "1:1", "dentist", "team sync"]
