@@ -45,9 +45,11 @@ from pathlib import Path
 
 from PyQt6.QtCore import (
     QEvent, QFileSystemWatcher, QMimeData, QObject, QPoint, QPointF, QRect,
-    QRectF, Qt, QTimer, pyqtSignal,
+    QRectF, Qt, QTimer, QUrl, pyqtSignal,
 )
-from PyQt6.QtGui import QColor, QDrag, QFont, QPainter, QPen, QPolygonF
+from PyQt6.QtGui import (
+    QColor, QDesktopServices, QDrag, QFont, QPainter, QPen, QPolygonF,
+)
 from PyQt6.QtWidgets import (
     QApplication, QComboBox, QDialog, QDoubleSpinBox, QFrame, QHBoxLayout,
     QLabel, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
@@ -197,9 +199,12 @@ def _ago(iso_str):
     return f"{int(seconds // 86400)}d ago"
 
 
-def _monday_of_today() -> str:
+def _week_start_of_today() -> str:
+    """Sunday of the current week. weekday() is Mon=0 … Sun=6, so
+    (weekday + 1) % 7 is days since Sunday — and 0 on a Sunday, which a
+    plain subtraction of weekday() gets wrong."""
     today = dt.date.today()
-    return (today - dt.timedelta(days=today.weekday())).isoformat()
+    return (today - dt.timedelta(days=(today.weekday() + 1) % 7)).isoformat()
 
 
 def _parse_local(iso_str):
@@ -1174,6 +1179,206 @@ class JournalHistoryDialog(QDialog):
 # Calendar week grid
 # ─────────────────────────────────────────────────────────────────────────
 
+def safe_link(value) -> str:
+    """An event's join link, or "" if it isn't plainly http(s).
+
+    QDesktopServices hands a URL to the OS, which will happily act on
+    file:// or a registered app scheme. The link is written by whoever sent
+    the invite, so it gets checked here and again at the moment of the click.
+    """
+    url = QUrl(str(value or "").strip())
+    if not url.isValid() or not url.host():
+        return ""
+    if url.scheme().lower() not in ("http", "https"):
+        return ""
+    return url.toString()
+
+
+def event_status(event) -> str:
+    """CANCELLED / TENTATIVE / CONFIRMED / "". Read through str(): cache.json
+    is a file on disk, and a stale or hand-edited one shouldn't be able to
+    take the panel down with a value of the wrong type."""
+    return str((event or {}).get("status") or "").upper()
+
+
+class EventDialog(QDialog):
+    """Everything the invite carries, one click off the week grid.
+
+    A grid cell is four words wide, so the join link, the organizer and the
+    agenda have to live behind a click. Every field here is written by
+    whoever sent the invite: labels are PlainText for the same reason the
+    grid rows are, and the body goes through QPlainTextEdit, which has no
+    rich-text mode to abuse.
+    """
+
+    def __init__(self, event, date, scaler, body_family, title_family, parent=None):
+        super().__init__(parent)
+        self._event = event or {}
+        self._scaler = scaler
+        self._body = body_family
+        self.setWindowTitle("event")
+        self.setStyleSheet(theme.dialog_style(body_family))
+        self.setMinimumWidth(430)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(9)
+
+        heading = QLabel(str(self._event.get("summary") or "(no title)"))
+        heading.setTextFormat(Qt.TextFormat.PlainText)
+        heading.setWordWrap(True)
+        heading.setStyleSheet(f"color: {CREAM}; background: transparent;")
+        scaler.font(title_family, theme.TITLE_PX, register=heading)
+        layout.addWidget(heading)
+
+        when = QLabel(self._when(date))
+        when.setStyleSheet(f"color: {CHROME}; background: transparent;")
+        scaler.font(body_family, theme.BODY_PX, tabular_nums=True, register=when)
+        layout.addWidget(when)
+
+        status = event_status(self._event)
+        if status in ("CANCELLED", "TENTATIVE"):
+            flag = QLabel("cancelled" if status == "CANCELLED" else "tentative")
+            flag.setStyleSheet(f"color: {FAINT}; background: transparent;")
+            scaler.font(body_family, theme.CAPTION_PX, register=flag)
+            layout.addWidget(flag)
+
+        for name, value in (("calendar", self._event.get("calendar")),
+                            ("where", self._event.get("location")),
+                            ("from", self._event.get("organizer")),
+                            ("with", self._guests())):
+            if value:
+                layout.addWidget(self._field(name, value))
+
+        url = safe_link(self._event.get("meeting_url"))
+        if url:
+            layout.addLayout(self._join_row(url))
+
+        body = str(self._event.get("description") or "").strip()
+        if body:
+            layout.addWidget(self._body_view(body), 1)
+
+        close = QPushButton("close")
+        close.setStyleSheet(theme.button_style(body_family))
+        close.clicked.connect(self.accept)
+        row = QHBoxLayout()
+        row.addStretch()
+        row.addWidget(close)
+        layout.addLayout(row)
+
+    def _when(self, date) -> str:
+        day = f"{DAYS_SHORT[date.weekday()]} {date.day} {MONTHS_SHORT[date.month - 1]}"
+        if self._event.get("all_day"):
+            return f"{day} · all day"
+        start, end = self._event.get("start"), self._event.get("end")
+        if start and end:
+            return f"{day} · {start}–{end}"
+        return f"{day} · {start}" if start else day
+
+    def _guests(self) -> str:
+        """The feed caps the guest list, so say how many were left out rather
+        than quietly showing twelve of forty."""
+        names = [str(n) for n in (self._event.get("attendees") or []) if n]
+        if not names:
+            return ""
+        hidden = (self._event.get("attendee_count") or len(names)) - len(names)
+        return ", ".join(names) + (f" and {hidden} more" if hidden > 0 else "")
+
+    def _field(self, name, value):
+        holder = QWidget()
+        holder.setStyleSheet("background: transparent;")
+        row = QHBoxLayout(holder)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(8)
+        row.setAlignment(Qt.AlignmentFlag.AlignTop)
+
+        key = QLabel(name)
+        key.setFixedWidth(42)
+        key.setStyleSheet(f"color: {FAINT}; background: transparent;")
+        self._scaler.font(self._body, theme.CAPTION_PX, register=key)
+        row.addWidget(key)
+
+        text = QLabel(str(value))
+        text.setTextFormat(Qt.TextFormat.PlainText)
+        text.setWordWrap(True)
+        text.setStyleSheet(f"color: {CREAM_DIM}; background: transparent;")
+        self._scaler.font(self._body, theme.CAPTION_PX, register=text)
+        row.addWidget(text, 1)
+        return holder
+
+    def _join_row(self, url):
+        service = (self._event.get("meeting_service") or "").strip()
+        join = QPushButton(f"join {service.lower()}" if service else "open link")
+        join.setStyleSheet(theme.button_style(self._body))
+        join.setCursor(Qt.CursorShape.PointingHandCursor)
+        join.clicked.connect(lambda: self._open(url))
+
+        copy = QPushButton("copy")
+        copy.setStyleSheet(theme.button_style(self._body))
+        copy.setCursor(Qt.CursorShape.PointingHandCursor)
+        copy.setToolTip("copy the link to the clipboard")
+        copy.clicked.connect(lambda: QApplication.clipboard().setText(url))
+
+        # Name the host. An unrecognised link is still offered — it may be a
+        # perfectly good internal bridge — and the host is what tells you.
+        host = QLabel(QUrl(url).host())
+        host.setTextFormat(Qt.TextFormat.PlainText)
+        host.setStyleSheet(f"color: {FAINT}; background: transparent;")
+        self._scaler.font(self._body, theme.SMALL_PX, register=host)
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addWidget(join)
+        row.addWidget(copy)
+        row.addWidget(host, 1)
+        return row
+
+    def _body_view(self, text):
+        view = QPlainTextEdit(text)
+        view.setReadOnly(True)
+        view.setFrameShape(QFrame.Shape.NoFrame)
+        view.setStyleSheet(theme.input_style(self._body) + theme.scrollbar_style())
+        view.setMinimumHeight(96)
+        self._scaler.font(self._body, theme.CAPTION_PX, register=view)
+        return view
+
+    def _open(self, url):
+        # Checked again here, not only when the panel was built: cache.json is
+        # a file on disk, and this call reaches the desktop's URL handler.
+        target = safe_link(url)
+        if target:
+            QDesktopServices.openUrl(QUrl(target))
+
+
+class EventLabel(ElidedLabel):
+    """A grid row that answers a click. Same eliding as before, plus a hover
+    state — nothing else in the panel is clickable, so it has to look it."""
+
+    clicked = pyqtSignal()
+
+    def __init__(self, text="", cancelled=False, parent=None):
+        super().__init__(text, parent)
+        self._resting = FAINT if cancelled else CREAM
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._paint(self._resting, "transparent")
+
+    def _paint(self, color, background):
+        self.setStyleSheet(f"color: {color}; background: {background};")
+
+    def enterEvent(self, event):
+        self._paint(WHITE, HOVER)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._paint(self._resting, "transparent")
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+        super().mousePressEvent(event)
+
+
 class WeekGrid(QWidget):
     """Read-only mini grid of the current week — one column per day."""
 
@@ -1198,8 +1403,8 @@ class WeekGrid(QWidget):
         data = data or {}
         days = data.get("days") or []
         if not days:
-            monday = dt.date.today() - dt.timedelta(days=dt.date.today().weekday())
-            days = [{"date": (monday + dt.timedelta(days=i)).isoformat(), "events": []}
+            start = dt.date.fromisoformat(_week_start_of_today())
+            days = [{"date": (start + dt.timedelta(days=i)).isoformat(), "events": []}
                     for i in range(7)]
         for day in days:
             self._layout.addWidget(self._day_column(day), 1)
@@ -1228,7 +1433,7 @@ class WeekGrid(QWidget):
 
         events = day.get("events") or []
         for event in events[:self.MAX_EVENTS]:
-            layout.addWidget(self._event_label(event))
+            layout.addWidget(self._event_label(event, date))
         if len(events) > self.MAX_EVENTS:
             more = QLabel(f"+{len(events) - self.MAX_EVENTS} more")
             more.setStyleSheet(f"color: {FAINT}; background: transparent;")
@@ -1242,32 +1447,44 @@ class WeekGrid(QWidget):
         layout.addStretch()
         return column
 
-    def _event_label(self, event):
-        summary = event.get("summary", "(no title)")
+    def _event_label(self, event, date):
+        summary = str(event.get("summary") or "(no title)")
         start = event.get("start")
         text = summary if event.get("all_day") or not start else f"{start} {summary}"
-        label = ElidedLabel(text)
+        cancelled = event_status(event) == "CANCELLED"
+        label = EventLabel(text, cancelled=cancelled)
         # Event titles come from the calendar feed, not from us. QLabel's
         # AutoText would render anything that looks like HTML — including
         # <img src="http://…">, which would phone home on every refresh.
         label.setTextFormat(Qt.TextFormat.PlainText)
         label.setToolTip(self._tooltip(event))
-        label.setStyleSheet(f"color: {CREAM}; background: transparent;")
+        label.clicked.connect(lambda _=False, e=event, d=date: self._open_event(e, d))
         self._scaler.font(self._body, theme.CAPTION_PX, tabular_nums=True, register=label)
         return label
 
+    def _open_event(self, event, date):
+        EventDialog(event, date, self._scaler, self._body, self._title,
+                    self.window()).exec()
+
     @staticmethod
     def _tooltip(event):
-        parts = [event.get("summary", "")]
+        parts = [str(event.get("summary") or "")]
         if event.get("all_day"):
             parts.append("all day")
         elif event.get("start"):
-            span = event["start"]
+            span = str(event["start"])
             if event.get("end"):
                 span += f"–{event['end']}"
             parts.append(span)
+        if event.get("calendar"):
+            parts.append(str(event["calendar"]))
         if event.get("location"):
-            parts.append(event["location"])
+            parts.append(str(event["location"]))
+        if event_status(event) == "CANCELLED":
+            parts.append("cancelled")
+        if event.get("meeting_url"):
+            parts.append(f"{event.get('meeting_service') or 'meeting'} link")
+        parts.append("click for details")
         return " · ".join(p for p in parts if p)
 
 
@@ -1327,6 +1544,8 @@ class DashboardWidget(QWidget):
         self.notes_edit = None          # stays None while SHOW_ROUGH_NOTES is off
         self.notes_caption = None
         self._cache_generated = None    # when the loaded cache.json was written
+        self._calendar_data = {}        # last calendar block read from the cache
+        self._week_offset = 0           # weeks from today's, moved by ‹ ›
 
         self.runner = CollectorRunner()
         self.runner.finished.connect(self._on_refresh_done)
@@ -1920,6 +2139,23 @@ class DashboardWidget(QWidget):
         self.scaler.font(self.body_font, theme.CAPTION_PX, register=self.sync_label)
         header.addWidget(self.sync_label)
 
+        # Paging moves within the weeks the collector already wrote — the
+        # widget still fetches nothing.
+        self.prev_week_btn = self._small_button(
+            "‹", lambda: self._step_week(-1), "previous week")
+        self.today_btn = self._small_button(
+            "today", self._show_current_week, "back to this week")
+        self.next_week_btn = self._small_button(
+            "›", lambda: self._step_week(1), "next week")
+        # The arrows sit at the ends of the window often enough that the stop
+        # has to be visible; theme.button_style carries no disabled state, so
+        # step the text down to the muted colour the rest of the panel uses.
+        dimmed = f"QPushButton:disabled {{ color: {FAINT}; border-color: {BORDER}; }}"
+        for button in (self.prev_week_btn, self.today_btn, self.next_week_btn):
+            button.setStyleSheet(button.styleSheet() + dimmed)
+            button.setEnabled(False)      # until a cache says otherwise
+            header.addWidget(button)
+
         self.calendar_hint = self._hint("", size=theme.SMALL_PX)
         self.calendar_hint.hide()
         layout.addWidget(self.calendar_hint)
@@ -1960,34 +2196,76 @@ class DashboardWidget(QWidget):
         self.sync_label.setText(text)
 
     def _render_calendar(self, data):
-        data = data or {}
-        self.week_grid.render(data)
-        start, end = data.get("week_start"), data.get("week_end")
-        if start and end:
-            try:
-                first, last = dt.date.fromisoformat(start), dt.date.fromisoformat(end)
-                self.calendar_caption.setText(
-                    f"{MONTHS_SHORT[first.month - 1]} {first.day} – "
-                    f"{MONTHS_SHORT[last.month - 1]} {last.day}")
-            except ValueError:
-                self.calendar_caption.setText("")
+        """Keep the whole calendar block; the panel pages inside it."""
+        self._calendar_data = data or {}
+        self._show_week()
 
+    def _step_week(self, delta):
+        self._week_offset += delta
+        self._show_week()
+
+    def _show_current_week(self):
+        self._week_offset = 0
+        self._show_week()
+
+    def _show_week(self):
+        data = self._calendar_data
+        weeks = data.get("weeks") or []
+        current = data.get("current_week") or 0
+
+        if weeks:
+            # Clamp rather than wrap. The window is however many weeks the
+            # collector wrote, and running off its end should stop dead —
+            # jumping to the far end would look like the grid glitched.
+            index = max(0, min(current + self._week_offset, len(weeks) - 1))
+            self._week_offset = index - current
+            week = weeks[index]
+        else:
+            # A cache written by an older collector holds a single week and
+            # no "weeks" list. Show it, and leave the arrows dead.
+            index, current, week = 0, 0, data
+            self._week_offset = 0
+
+        self.week_grid.render(week)
+        self._set_week_caption(week.get("week_start"), week.get("week_end"))
+        self.prev_week_btn.setEnabled(bool(weeks) and index > 0)
+        self.next_week_btn.setEnabled(bool(weeks) and index < len(weeks) - 1)
+        self.today_btn.setEnabled(self._week_offset != 0)
+        self._set_calendar_hint(data)
+
+    def _set_week_caption(self, start, end):
+        try:
+            first = dt.date.fromisoformat(start)
+            last = dt.date.fromisoformat(end)
+        except (TypeError, ValueError):
+            self.calendar_caption.setText("")
+            return
+        span = (f"{MONTHS_SHORT[first.month - 1]} {first.day} – "
+                f"{MONTHS_SHORT[last.month - 1]} {last.day}")
+        if self._week_offset:
+            plural = "" if abs(self._week_offset) == 1 else "s"
+            span += f"  ·  {self._week_offset:+d} week{plural}"
+        self.calendar_caption.setText(span)
+
+    def _set_calendar_hint(self, data):
+        # Always about the feed as a whole, never the week on screen: paging
+        # to a quiet week is not a problem worth a message.
+        collected_for = data.get("week_start")
         if data.get("needs_setup"):
             steps = data.get("setup_steps") or []
-            # needs_setup covers two unrelated causes — no URL configured, and
-            # the iCal parser not installed — and they want different fixes.
-            # Showing the steps alone sent a missing `icalendar` back to the
-            # URL instructions, which is no help when the URL is already set,
-            # so the reason leads and the steps follow it.
-            reason = data.get("error")
+            # needs_setup covers unrelated causes — no URL configured, the
+            # iCal parser not installed, an address that parses but holds
+            # nothing — and they want different fixes. `notice` is set for
+            # some of them; `error` carries the reason for the rest, and
+            # dropping it sent a missing `icalendar` back to the URL steps,
+            # which is no help when the URL is already there.
+            reason = data.get("notice") or data.get("error")
             self.calendar_hint.setText(
-                (f"calendar unavailable: {soft_wrap(reason)} — setup:  " if reason
+                (f"{soft_wrap(reason)} — setup:  " if reason
                  else "the calendar isn't connected yet — one-time setup:  ")
                 + "  ·  ".join(f"{i}. {step}" for i, step in enumerate(steps, 1)))
-            self.calendar_hint.show()
         elif data.get("error"):
             self.calendar_hint.setText(f"unavailable: {soft_wrap(data['error'])}")
-            self.calendar_hint.show()
         elif not data.get("days"):
             # No calendar section in cache.json at all. Without this the panel
             # draws an empty week and says nothing, which reads as "the
@@ -1995,15 +2273,16 @@ class DashboardWidget(QWidget):
             self.calendar_hint.setText(
                 "no calendar data yet — run: py collector.py   "
                 "(or: py calendar_feed.py to test the feed)")
-            self.calendar_hint.show()
-        elif start and start != _monday_of_today():
-            # A cached week that isn't this one means the collector hasn't run
-            # since it rolled over; the grid below is last week's.
+        elif collected_for and collected_for != _week_start_of_today():
+            # week_start is the week the collector ran in, whichever week the
+            # panel happens to be showing — so this still catches a rollover.
             self.calendar_hint.setText(
-                f"showing the week of {start} — the collector hasn't run since")
-            self.calendar_hint.show()
+                f"collected for the week of {collected_for} — "
+                "the collector hasn't run since")
         else:
             self.calendar_hint.hide()
+            return
+        self.calendar_hint.show()
 
     # ── panel: greed index ───────────────────────────────────────────
     def _build_greed_panel(self):

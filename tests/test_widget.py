@@ -386,7 +386,7 @@ def write_cache(payload):
 
 
 def test_cache_renders_into_the_read_only_panels(widget):
-    monday = dt.date.today() - dt.timedelta(days=dt.date.today().weekday())
+    start = dt.date.fromisoformat(dw._week_start_of_today())
     write_cache({
         "generated_at": "2026-08-16T09:30:00",
         "weather": {"temp_c": 21.4, "weather_code": 2, "high_c": 24, "low_c": 14,
@@ -395,9 +395,9 @@ def test_cache_renders_into_the_read_only_panels(widget):
         "sectors": {"sp500": [{"ticker": "XLK", "label": "Technology", "change_pct": 1.2},
                               {"ticker": "XLE", "label": "Energy", "change_pct": -0.8}],
                     "tsx": [{"ticker": "XIT.TO", "label": "Technology", "change_pct": None}]},
-        "calendar": {"week_start": monday.isoformat(),
-                     "week_end": (monday + dt.timedelta(days=6)).isoformat(),
-                     "days": [{"date": (monday + dt.timedelta(days=i)).isoformat(),
+        "calendar": {"week_start": start.isoformat(),
+                     "week_end": (start + dt.timedelta(days=6)).isoformat(),
+                     "days": [{"date": (start + dt.timedelta(days=i)).isoformat(),
                                "events": ([{"summary": "standup", "start": "09:00",
                                             "end": "09:15", "all_day": False,
                                             "location": ""}] if i == 0 else [])}
@@ -427,12 +427,12 @@ def test_a_cache_with_no_calendar_section_says_so(widget):
 
 
 def test_a_calendar_from_last_week_is_called_out(widget):
-    stale_monday = (dt.date.today() - dt.timedelta(days=dt.date.today().weekday())
+    stale_start = (dt.date.fromisoformat(dw._week_start_of_today())
                     - dt.timedelta(days=7))
     write_cache({"generated_at": "2026-08-17T09:30:00",
-                 "calendar": {"week_start": stale_monday.isoformat(),
-                              "week_end": (stale_monday + dt.timedelta(days=6)).isoformat(),
-                              "days": [{"date": (stale_monday + dt.timedelta(days=i)).isoformat(),
+                 "calendar": {"week_start": stale_start.isoformat(),
+                              "week_end": (stale_start + dt.timedelta(days=6)).isoformat(),
+                              "days": [{"date": (stale_start + dt.timedelta(days=i)).isoformat(),
                                         "events": []} for i in range(7)]}})
 
     widget._load_cache()
@@ -442,11 +442,11 @@ def test_a_calendar_from_last_week_is_called_out(widget):
 
 
 def test_the_current_week_shows_no_notice(widget):
-    monday = dt.date.today() - dt.timedelta(days=dt.date.today().weekday())
+    start = dt.date.fromisoformat(dw._week_start_of_today())
     write_cache({"generated_at": "2026-08-17T09:30:00",
-                 "calendar": {"week_start": monday.isoformat(),
-                              "week_end": (monday + dt.timedelta(days=6)).isoformat(),
-                              "days": [{"date": (monday + dt.timedelta(days=i)).isoformat(),
+                 "calendar": {"week_start": start.isoformat(),
+                              "week_end": (start + dt.timedelta(days=6)).isoformat(),
+                              "days": [{"date": (start + dt.timedelta(days=i)).isoformat(),
                                         "events": []} for i in range(7)]}})
 
     widget._load_cache()

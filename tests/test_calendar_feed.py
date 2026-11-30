@@ -13,8 +13,8 @@ import calendar_feed
 # depending on where they happen to run.
 VANCOUVER = ZoneInfo("America/Vancouver")
 
-MONDAY = dt.date(2026, 8, 10)
-SUNDAY = dt.date(2026, 8, 16)
+WEEK_START = dt.date(2026, 8, 9)          # a Sunday
+WEEK_END = dt.date(2026, 8, 15)           # the Saturday that closes it
 THAT_WEEK = dt.date(2026, 8, 12)          # any day inside the week
 
 
@@ -50,20 +50,35 @@ def collect(*events, today=THAT_WEEK, tz=VANCOUVER):
 
 # ── week bounds ──────────────────────────────────────────────────────
 
-@pytest.mark.parametrize("today,monday", [
-    (dt.date(2026, 8, 16), dt.date(2026, 8, 10)),   # a Sunday
-    (dt.date(2026, 8, 10), dt.date(2026, 8, 10)),   # the Monday itself
-    (dt.date(2026, 1, 1), dt.date(2025, 12, 29)),   # week spanning new year
+@pytest.mark.parametrize("today,start", [
+    (dt.date(2026, 8, 16), dt.date(2026, 8, 16)),   # the Sunday itself
+    (dt.date(2026, 8, 10), dt.date(2026, 8, 9)),    # a Monday
+    (dt.date(2026, 1, 1), dt.date(2025, 12, 28)),   # week spanning new year
 ])
-def test_week_runs_monday_to_sunday(today, monday):
-    assert calendar_feed.week_bounds(today) == (monday, monday + dt.timedelta(days=6))
+def test_week_runs_sunday_to_saturday(today, start):
+    assert calendar_feed.week_bounds(today) == (start, start + dt.timedelta(days=6))
 
 
-def test_payload_always_has_seven_days():
+def test_the_current_week_stays_at_the_top_level():
+    """A cache written by this collector still has to be readable by a panel
+    that predates paging, which looks for days/week_start/week_end."""
     payload = collect()
     assert len(payload["days"]) == 7
-    assert payload["week_start"] == "2026-08-10"
-    assert payload["week_end"] == "2026-08-16"
+    assert payload["week_start"] == "2026-08-09"
+    assert payload["week_end"] == "2026-08-15"
+
+
+def test_the_window_spans_every_pageable_week():
+    payload = collect()
+    weeks = payload["weeks"]
+
+    assert len(weeks) == calendar_feed.WEEKS_BACK + calendar_feed.WEEKS_AHEAD + 1
+    assert payload["current_week"] == calendar_feed.WEEKS_BACK
+    # the indexed week is the one repeated at the top level
+    assert weeks[payload["current_week"]]["week_start"] == payload["week_start"]
+    # and the window runs forward without gaps
+    starts = [dt.date.fromisoformat(w["week_start"]) for w in weeks]
+    assert all((b - a).days == 7 for a, b in zip(starts, starts[1:]))
 
 
 # ── parsing ──────────────────────────────────────────────────────────
@@ -115,10 +130,12 @@ def test_multi_day_all_day_event_covers_each_day():
 
 
 def test_multi_day_event_is_clipped_to_the_week():
+    """days_of() reads the top-level week, so an event running past both ends
+    fills it edge to edge rather than spilling out of the grid."""
     days = days_of(collect(all_day("long trip", "20260805", "20260820")))
 
     filled = [d for d, e in days.items() if e]
-    assert filled[0] == "2026-08-10" and filled[-1] == "2026-08-16"
+    assert filled[0] == "2026-08-09" and filled[-1] == "2026-08-15"
 
 
 def test_events_outside_the_week_are_dropped():
@@ -225,7 +242,7 @@ def test_a_url_that_isnt_a_link_is_rejected(monkeypatch, tmp_path):
     monkeypatch.setattr(calendar_feed, "ICAL_URL", "my-calendar")
     monkeypatch.setattr(calendar_feed, "ICAL_URL_PATH", tmp_path / "nope.txt")
 
-    with pytest.raises(calendar_feed.CalendarSetupNeeded, match="doesn't look like"):
+    with pytest.raises(calendar_feed.CalendarSetupNeeded, match="doesn't start with https"):
         calendar_feed.resolve_url()
 
 
@@ -275,6 +292,7 @@ def test_a_non_calendar_response_is_rejected(monkeypatch):
     class Response:
         status_code = 200
         text = "<html>sign in</html>"
+        headers = {"Content-Type": "text/html"}
 
         def raise_for_status(self):
             pass
@@ -361,15 +379,20 @@ def test_the_diagnostic_reports_a_missing_url(monkeypatch, tmp_path, capsys):
 
 
 def test_the_diagnostic_passes_on_a_good_feed(monkeypatch, capsys):
+    # check() windows around the real today, so a fixture pinned to a past
+    # date would fetch and parse fine and then list a week of dashes. Put the
+    # event in today's week so the day listing is exercised too.
+    stamp = dt.date.today().strftime("%Y%m%d")
     monkeypatch.setattr(calendar_feed, "ICAL_URL", "https://example.com/f.ics")
     monkeypatch.setattr(calendar_feed, "fetch_ics",
-                        lambda url: ics(timed("standup", "20260811T090000",
-                                              "20260811T091500")))
+                        lambda url: ics(timed("standup", f"{stamp}T090000",
+                                              f"{stamp}T091500")))
 
     assert calendar_feed.check() == 0
     out = capsys.readouterr().out
     assert "fetch ... ok" in out
-    assert "parse ... ok" in out
+    assert "1 events in the feed" in out
+    assert "standup" in out
 
 
 def test_the_diagnostic_explains_a_404(monkeypatch, capsys):
@@ -380,3 +403,122 @@ def test_the_diagnostic_explains_a_404(monkeypatch, capsys):
 
     assert calendar_feed.check() == 1
     assert "Reset" in capsys.readouterr().out
+
+
+# ── several calendars at once ────────────────────────────────────────
+#
+# A provider's iCal address covers exactly ONE calendar, so a Google sidebar
+# showing work + personal + a shared team calendar is three feeds here. These
+# cover the merge: every calendar lands in one grid, an invite sitting on two
+# of them is drawn once, and one dead feed does not take the others down.
+
+GARBLED = "BEGIN:VCALENDAR\nnonsense"
+
+
+def collect_feeds(*feeds, today=THAT_WEEK, tz=VANCOUVER):
+    """collect_calendar over several (label, ics text) pairs."""
+    return calendar_feed.collect_calendar(today=today, ics_text=list(feeds), tz=tz)
+
+
+def test_two_calendars_merge_into_one_grid():
+    payload = collect_feeds(
+        ("Work", ics(timed("standup", "20260810T090000", "20260810T091500"))),
+        ("Personal", ics(timed("dentist", "20260812T140000", "20260812T150000"))),
+    )
+    days = days_of(payload)
+
+    assert [e["summary"] for e in days["2026-08-10"]] == ["standup"]
+    assert [e["summary"] for e in days["2026-08-12"]] == ["dentist"]
+    assert payload["events_in_feed"] == 2
+    assert len(payload["feeds"]) == 2
+
+
+def test_events_carry_the_calendar_they_came_from():
+    """The label is what the event popup shows under "calendar", so it has to
+    survive the merge rather than being lost once feeds are combined."""
+    payload = collect_feeds(
+        ("Work", ics(timed("standup", "20260810T090000", "20260810T091500"))),
+        ("Personal", ics(timed("dentist", "20260812T140000", "20260812T150000"))),
+    )
+    days = days_of(payload)
+
+    assert days["2026-08-10"][0]["calendar"] == "Work"
+    assert days["2026-08-12"][0]["calendar"] == "Personal"
+
+
+def test_the_same_invite_on_two_calendars_is_drawn_once():
+    """An invite that lands on both your own and a shared calendar arrives
+    once per feed with the same UID — drawing both would double the grid."""
+    invite = timed("all hands", "20260811T100000", "20260811T110000",
+                   extra="UID:shared-invite-1\n")
+    payload = collect_feeds(("Work", ics(invite)), ("Team", ics(invite)))
+    days = days_of(payload)
+
+    assert [e["summary"] for e in days["2026-08-11"]] == ["all hands"]
+    # credited to the first feed that carried it, and both feeds still counted
+    assert days["2026-08-11"][0]["calendar"] == "Work"
+    assert payload["events_in_feed"] == 2
+    assert payload["feeds"][1]["events_drawn"] == 0
+
+
+def test_one_dead_calendar_leaves_the_others_on_screen():
+    payload = collect_feeds(
+        ("Work", ics(timed("standup", "20260810T090000", "20260810T091500"))),
+        ("Broken", GARBLED),
+    )
+
+    # the working feed still renders ...
+    assert [e["summary"] for e in days_of(payload)["2026-08-10"]] == ["standup"]
+    # ... and the failure is a notice, not an error that blanks the panel
+    assert "error" not in payload
+    assert "1 of 2 calendars could not be read" in payload["notice"]
+    assert payload["feed_errors"][0]["calendar"] == "Broken"
+
+
+def test_every_calendar_failing_is_an_error():
+    payload = collect_feeds(("Work", GARBLED), ("Team", GARBLED))
+
+    assert "Work" in payload["error"] and "Team" in payload["error"]
+    assert len(payload["days"]) == 7          # the grid still renders, empty
+
+
+def test_a_feed_that_parses_but_is_empty_says_so():
+    """Silence here used to be indistinguishable from a quiet week."""
+    payload = collect_feeds(("Work", ics()))
+
+    assert payload["needs_setup"] is True
+    assert "holds no events" in payload["notice"]
+
+
+# ── the sidecar file, one calendar per line ──────────────────────────
+
+def test_the_sidecar_file_takes_one_calendar_per_line(monkeypatch, tmp_path):
+    sidecar = tmp_path / "calendar_url.txt"
+    sidecar.write_text(
+        "# work, published from Outlook\n"
+        "Work = https://outlook.office365.com/owa/calendar/abc/def/calendar.ics\n"
+        "\n"
+        "Personal = https://calendar.google.com/calendar/ical/xyz/basic.ics\n"
+        "https://example.com/unlabelled.ics\n",
+        encoding="utf-8")
+    monkeypatch.setattr(calendar_feed, "ICAL_URL", calendar_feed.PLACEHOLDER)
+    monkeypatch.setattr(calendar_feed, "ICAL_URLS", [])
+    monkeypatch.setattr(calendar_feed, "ICAL_URL_PATH", sidecar)
+
+    feeds = calendar_feed.resolve_feeds()
+
+    assert [f.label for f in feeds] == ["Work", "Personal", ""]
+    assert feeds[2].url == "https://example.com/unlabelled.ics"
+    # the '=' split must not fire on a query string full of them
+    assert feeds[0].url.startswith("https://outlook.office365.com/")
+
+
+def test_the_same_address_listed_twice_is_read_once(monkeypatch, tmp_path):
+    sidecar = tmp_path / "calendar_url.txt"
+    sidecar.write_text("https://example.com/f.ics\n"
+                       "Duplicate = https://example.com/f.ics\n", encoding="utf-8")
+    monkeypatch.setattr(calendar_feed, "ICAL_URL", calendar_feed.PLACEHOLDER)
+    monkeypatch.setattr(calendar_feed, "ICAL_URLS", [])
+    monkeypatch.setattr(calendar_feed, "ICAL_URL_PATH", sidecar)
+
+    assert len(calendar_feed.resolve_feeds()) == 1

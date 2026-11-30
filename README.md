@@ -49,30 +49,60 @@ Paths live in `paths.py`. They default to the real joputer locations and can
 be pointed elsewhere with `DASHBOARD_DATA_DIR` / `DASHBOARD_NOTES_DIR` (that's
 how the tests run off-machine).
 
-## Calendar — point it at your secret iCal address
+## Calendar — one address per calendar
 
-No Google API, no OAuth, no consent screen. The collector fetches one `.ics`
-file over HTTPS, so this works with any provider that publishes a private
-iCal address. Until a URL is set, the Calendar panel shows these steps instead
-of a week grid and nothing else is affected:
+No Google API, no OAuth, no consent screen. The collector fetches `.ics` files
+over HTTPS, so this works with any provider that publishes a private iCal
+address. Until one is set, the Calendar panel shows the setup steps instead of
+a week grid and nothing else is affected.
 
-1. Google Calendar → Settings → click your calendar in the left sidebar
-2. Scroll to **Integrate calendar** → copy **Secret address in iCal format**
-   (it ends in `/basic.ics`)
-3. Put it in **one** of two places:
-   - `ICAL_URL` at the top of `calendar_feed.py`, replacing
-     `PASTE_YOUR_SECRET_ICAL_URL_HERE`, or
-   - the first line of
-     `C:\Users\joey\dashboard-project-files\calendar_url.txt`
+**An iCal address always covers exactly ONE calendar — never a whole
+account.** This is the thing that catches people out: your Google sidebar is a
+*view* over several calendars, and a feed is one of them. So a calendar that
+sits happily in that sidebar — a shared team calendar, or an Outlook calendar
+you routed into Google — does **not** appear in your own calendar's feed. Each
+one you want on the dashboard needs its own address. They are merged into one
+grid and de-duplicated, so an invite that lands on two of them is drawn once.
 
-**Anyone with that URL can read your calendar.** If this folder is a git
-repo, use `calendar_url.txt` — it's gitignored, so the URL can't be committed
-by accident. `calendar_feed.py` is tracked, so a URL pasted there would be.
-Regenerate the address from the same settings page if it ever leaks.
+Where to get each address:
+
+- **a Google calendar you own** — Settings → pick it under *Settings for my
+  calendars* → **Integrate calendar** → **Secret address in iCal format**
+  (ends in `/basic.ics`). Calendars under *Settings for other calendars* are
+  subscriptions, not yours, and have no such row.
+- **an Outlook/Exchange calendar** — publish it directly rather than routing
+  it through Google: Outlook on the web → Settings → Calendar → **Shared
+  calendars** → *Publish a calendar*, permission **Can view all details**,
+  then copy the **ICS** link. Going direct avoids Google's re-fetch delay,
+  which can run to hours.
+- **a calendar someone else owns** — Google offers no secret address for it.
+  Ask the owner for theirs (it is per-calendar, not per-account), or have them
+  make it public and use the public iCal address.
+
+Put them in **one** of two places:
+
+- `ICAL_URLS` at the top of `calendar_feed.py` — a list of bare URLs or
+  `("Label", "URL")` pairs, or
+- `secrets\calendar_url.txt`, one calendar per line, each a bare URL or
+  `Label = URL`. Blank lines and `#` comments are ignored.
+
+The label is what the event popup shows under "calendar", so name them the way
+you think of them.
+
+**Anyone with one of those URLs can read that calendar.** Prefer
+`calendar_url.txt`: `secrets\` is gitignored, so the address can't be
+committed by accident, while `calendar_feed.py` is tracked. Regenerate the
+address from the same settings page if one ever leaks.
+
+The panel pages a few weeks either side of today with `‹ ›` — that window is
+`WEEKS_BACK`/`WEEKS_AHEAD` in `calendar_feed.py`, and the widget still fetches
+nothing: it only moves within the weeks the collector already wrote. Weeks run
+Sunday→Saturday (`week_bounds`, plus `_week_start_of_today` in the widget).
 
 Recurring events, cancelled occurrences and multi-day all-day events are all
-handled — `recurring-ical-events` expands the RRULEs for the week being
-displayed.
+handled — `recurring-ical-events` expands the RRULEs across the window. One
+unreachable calendar leaves the others on screen with a notice rather than
+blanking the panel.
 
 **If the panel looks stale, test the feed:**
 
