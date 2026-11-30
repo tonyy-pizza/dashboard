@@ -557,3 +557,70 @@ def test_three_calendars_with_a_shared_one_in_the_middle():
     assert "1 of 3 calendars could not be read" in degraded["notice"]
     assert sorted(e["summary"] for d in degraded["days"] for e in d["events"]) == [
         "1:1", "dentist", "team sync"]
+
+
+# ── whatever Notepad saved the sidecar as ────────────────────────────
+#
+# Both of these used to fail silently and send you off to re-copy an address
+# that was already sitting on disk.
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16"])
+def test_the_sidecar_is_read_in_any_encoding_notepad_offers(
+        monkeypatch, tmp_path, encoding):
+    """'UTF-8 with BOM' left U+FEFF on the front of the URL, which failed the
+    scheme check with an error that still looked like https. 'Unicode' means
+    UTF-16, which did not decode at all and made the file look absent."""
+    sidecar = tmp_path / "calendar_url.txt"
+    sidecar.write_text("https://example.com/f.ics\n", encoding=encoding)
+    monkeypatch.setattr(calendar_feed, "ICAL_URL", calendar_feed.PLACEHOLDER)
+    monkeypatch.setattr(calendar_feed, "ICAL_URLS", [])
+    monkeypatch.setattr(calendar_feed, "ICAL_URL_PATH", sidecar)
+
+    feeds = calendar_feed.resolve_feeds()
+
+    assert [f.url for f in feeds] == ["https://example.com/f.ics"]
+
+
+def test_a_bom_pasted_into_the_module_is_stripped_too(monkeypatch, tmp_path):
+    monkeypatch.setattr(calendar_feed, "ICAL_URL", "﻿https://example.com/f.ics")
+    monkeypatch.setattr(calendar_feed, "ICAL_URLS", [])
+    monkeypatch.setattr(calendar_feed, "ICAL_URL_PATH", tmp_path / "none.txt")
+
+    assert calendar_feed.resolve_url() == "https://example.com/f.ics"
+
+
+# ── "not set" and "set but unusable" are different problems ──────────
+
+def test_a_sidecar_with_nothing_usable_says_so(monkeypatch, tmp_path):
+    sidecar = tmp_path / "calendar_url.txt"
+    sidecar.write_text("# paste the address here\n\n", encoding="utf-8")
+    monkeypatch.setattr(calendar_feed, "ICAL_URL", calendar_feed.PLACEHOLDER)
+    monkeypatch.setattr(calendar_feed, "ICAL_URLS", [])
+    monkeypatch.setattr(calendar_feed, "ICAL_URL_PATH", sidecar)
+
+    with pytest.raises(calendar_feed.CalendarSetupNeeded,
+                       match="exists but holds no usable address"):
+        calendar_feed.resolve_feeds()
+
+
+def test_a_doubled_txt_extension_is_called_out(monkeypatch, tmp_path):
+    """Windows hides known extensions, so New → Text Document plus typing
+    calendar_url.txt lands calendar_url.txt.txt — right in Explorer, invisible
+    to us."""
+    (tmp_path / "calendar_url.txt.txt").write_text("https://example.com/f.ics\n",
+                                                   encoding="utf-8")
+    monkeypatch.setattr(calendar_feed, "ICAL_URL", calendar_feed.PLACEHOLDER)
+    monkeypatch.setattr(calendar_feed, "ICAL_URLS", [])
+    monkeypatch.setattr(calendar_feed, "ICAL_URL_PATH", tmp_path / "calendar_url.txt")
+
+    with pytest.raises(calendar_feed.CalendarSetupNeeded, match="doubled .txt"):
+        calendar_feed.resolve_feeds()
+
+
+def test_a_genuinely_absent_sidecar_still_reads_as_not_set(monkeypatch, tmp_path):
+    monkeypatch.setattr(calendar_feed, "ICAL_URL", calendar_feed.PLACEHOLDER)
+    monkeypatch.setattr(calendar_feed, "ICAL_URLS", [])
+    monkeypatch.setattr(calendar_feed, "ICAL_URL_PATH", tmp_path / "calendar_url.txt")
+
+    with pytest.raises(calendar_feed.CalendarSetupNeeded, match="no iCal URL set yet"):
+        calendar_feed.resolve_feeds()

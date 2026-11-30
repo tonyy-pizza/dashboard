@@ -169,7 +169,9 @@ def _clean_url(candidate) -> str:
     """A pasted address, normalised. webcal:// is rewritten to https:// —
     some calendar UIs hand out the URL in that form and requests can't fetch
     it. Raises if it is set but unusable."""
-    url = (candidate or "").strip().strip('"').strip("'")
+    # U+FEFF is never valid in a URL. Stripped here as well as at the read,
+    # since an address pasted into ICAL_URLS can carry one too.
+    url = (candidate or "").replace("\ufeff", "").strip().strip('"').strip("'")
     if not url or PLACEHOLDER in url:
         return ""
     if url.startswith("webcal://"):
@@ -203,8 +205,31 @@ def resolve_feeds():
         seen.add(url)
         feeds.append(Feed(url, label, source))
     if not feeds:
-        raise CalendarSetupNeeded("no iCal URL set yet")
+        raise CalendarSetupNeeded(_nothing_configured())
     return feeds
+
+
+def _nothing_configured() -> str:
+    """Why there are no feeds — "not set yet" and "set but unusable" need
+    completely different fixes, and saying the first for the second sends you
+    off to re-copy an address that is already there."""
+    sidecar = Path(ICAL_URL_PATH)
+    if sidecar.is_file():
+        return (f"{sidecar} exists but holds no usable address — each line "
+                f"needs to be a full https:// URL, or 'Label = https://…'")
+    # Windows hides known extensions, so "New → Text Document" and typing
+    # calendar_url.txt produces calendar_url.txt.txt, which looks right in
+    # Explorer and is invisible to us.
+    try:
+        near = sorted(p.name for p in sidecar.parent.glob(sidecar.stem + "*")
+                      if p.name != sidecar.name)
+    except OSError:
+        near = []
+    if near:
+        return (f"no {sidecar.name} in {sidecar.parent}, but it holds "
+                f"{', '.join(near)} — Windows hides known extensions, so "
+                f"check for a doubled .txt")
+    return "no iCal URL set yet"
 
 
 def _configured_entries():
@@ -258,6 +283,28 @@ def mask_url(url: str) -> str:
     return host + "/".join(segments)
 
 
+def _read_sidecar() -> str:
+    """The sidecar file's text, whatever Notepad saved it as.
+
+    Both of this file's encodings used to fail, silently and misleadingly:
+
+      - "UTF-8 with BOM" prefixes the first line with U+FEFF, so the address
+        failed the scheme check with an error that still *looked* like it
+        began with https. utf-8-sig drops the BOM, and is a no-op without one.
+      - "Unicode" in that same Save-as dropdown means UTF-16, which does not
+        decode as UTF-8 at all. The read raised, the error was swallowed, and
+        a file plainly sitting on disk reported as "no iCal URL set yet".
+    """
+    for encoding in ("utf-8-sig", "utf-16"):
+        try:
+            return Path(ICAL_URL_PATH).read_text(encoding=encoding)
+        except UnicodeDecodeError:
+            continue          # try the next encoding
+        except OSError:
+            return ""         # missing or unreadable — not a decoding problem
+    return ""
+
+
 def _entries_from_file():
     """(label, url) per usable line of the sidecar file.
 
@@ -265,10 +312,7 @@ def _entries_from_file():
     a bare URL or 'Label = URL'; the split only counts when the '=' comes
     before the scheme, since a URL's query string is full of them.
     """
-    try:
-        text = Path(ICAL_URL_PATH).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return
+    text = _read_sidecar()
     for line in text.splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
