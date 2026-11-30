@@ -101,10 +101,14 @@ FETCH_TIMEOUT = 30
 # in cache.json. This window is what the panel's ‹ › buttons move within;
 # widen it here and the buttons reach further, at the cost of cache size
 # (a busy week of Teams invites is roughly 20 KB).
-WEEKS_BACK = 2
-WEEKS_AHEAD = 6
+WEEKS_BACK = 8
+WEEKS_AHEAD = 8
 
-MAX_EVENTS = 1200
+# Per feed, across the whole window — not per week. It exists to bound the
+# cache, so it has to scale with the window: at 17 weeks the old 1200 left
+# about 70 events a week before clipping, which a work calendar can reach.
+# This keeps the headroom the 9-week window had, near 140 a week.
+MAX_EVENTS = 2400
 
 # The detail popup carries the invite text into cache.json, and an Outlook
 # invite body runs to kilobytes. Cap both — the panel shows a summary, not

@@ -1000,3 +1000,130 @@ def test_the_orgparse_message_asks_for_a_restart():
     import journal_store
 
     assert "restart" in journal_store.MISSING_ORGPARSE
+
+
+# ── calendar week paging ─────────────────────────────────────────────
+#
+# Paging came across from a branch that carried no tests, so none of this was
+# covered. The panel moves only inside the weeks the collector already wrote —
+# the widget still fetches nothing — so running off either end has to stop
+# dead rather than wrap, and the arrow has to go dead with it.
+
+def write_window(weeks_back=2, weeks_ahead=2, event_week=None, summary="marker"):
+    """A calendar block shaped like the collector's: a window of weeks with
+    the current one repeated at the top level."""
+    start = dt.date.fromisoformat(dw._week_start_of_today())
+    weeks = []
+    for offset in range(-weeks_back, weeks_ahead + 1):
+        first = start + dt.timedelta(weeks=offset)
+        events = ([{"summary": summary, "start": "10:00", "end": "11:00",
+                    "all_day": False, "location": "", "calendar": "Cal"}]
+                  if offset == event_week else [])
+        weeks.append({
+            "week_start": first.isoformat(),
+            "week_end": (first + dt.timedelta(days=6)).isoformat(),
+            "days": [{"date": (first + dt.timedelta(days=i)).isoformat(),
+                      "events": events if i == 1 else []} for i in range(7)],
+        })
+    current = weeks_back
+    write_cache({"generated_at": "2026-08-16T09:30:00",
+                 "calendar": {"week_start": weeks[current]["week_start"],
+                              "week_end": weeks[current]["week_end"],
+                              "days": weeks[current]["days"],
+                              "weeks": weeks, "current_week": current}})
+
+
+def test_paging_starts_on_this_week_with_both_arrows_live(widget):
+    write_window()
+    widget._load_cache()
+
+    assert widget._week_offset == 0
+    assert widget.prev_week_btn.isEnabled() and widget.next_week_btn.isEnabled()
+    # nothing to go back to yet, so the "today" button is the one that's dead
+    assert widget.today_btn.isEnabled() is False
+
+
+def test_paging_stops_at_the_end_of_the_window_instead_of_wrapping(widget):
+    write_window(weeks_back=2, weeks_ahead=2)
+    widget._load_cache()
+
+    for _ in range(5):                     # further than the window reaches
+        widget._step_week(1)
+
+    assert widget._week_offset == 2        # clamped, not wrapped
+    assert widget.next_week_btn.isEnabled() is False
+    assert widget.prev_week_btn.isEnabled() is True
+
+
+def test_paging_stops_at_the_start_of_the_window_too(widget):
+    write_window(weeks_back=2, weeks_ahead=2)
+    widget._load_cache()
+
+    for _ in range(5):
+        widget._step_week(-1)
+
+    assert widget._week_offset == -2
+    assert widget.prev_week_btn.isEnabled() is False
+    assert widget.next_week_btn.isEnabled() is True
+
+
+def test_the_today_button_comes_back_to_this_week(widget):
+    write_window()
+    widget._load_cache()
+    widget._step_week(1)
+    assert widget.today_btn.isEnabled() is True
+
+    widget._show_current_week()
+
+    assert widget._week_offset == 0
+    assert widget.today_btn.isEnabled() is False
+
+
+def test_the_caption_says_how_far_from_today_you_are(widget):
+    write_window()
+    widget._load_cache()
+    assert "week" not in widget.calendar_caption.text()   # no offset on this week
+
+    widget._step_week(-1)
+    assert "-1 week" in widget.calendar_caption.text()
+    widget._step_week(-1)
+    assert "-2 weeks" in widget.calendar_caption.text()   # pluralised
+    widget._step_week(3)
+    assert "+1 week" in widget.calendar_caption.text()
+
+
+def rendered_events(widget):
+    """What the grid is actually showing, read off the labels themselves."""
+    return [label._full_text for label in widget.week_grid.findChildren(dw.EventLabel)]
+
+
+def test_paging_shows_the_events_of_the_week_it_moved_to(widget):
+    write_window(weeks_back=2, weeks_ahead=2, event_week=2, summary="far future")
+    widget._load_cache()
+
+    assert rendered_events(widget) == []          # this week is empty
+
+    widget._step_week(2)
+
+    assert any("far future" in text for text in rendered_events(widget))
+    assert widget.next_week_btn.isEnabled() is False
+
+    widget._show_current_week()
+    assert rendered_events(widget) == []          # and it goes away again
+
+
+def test_a_cache_without_a_window_leaves_the_arrows_dead(widget):
+    """An older collector wrote a single week and no "weeks" list. Show it,
+    and don't offer paging that cannot go anywhere."""
+    start = dt.date.fromisoformat(dw._week_start_of_today())
+    write_cache({"generated_at": "2026-08-16T09:30:00",
+                 "calendar": {"week_start": start.isoformat(),
+                              "week_end": (start + dt.timedelta(days=6)).isoformat(),
+                              "days": [{"date": (start + dt.timedelta(days=i)).isoformat(),
+                                        "events": []} for i in range(7)]}})
+
+    widget._load_cache()
+
+    assert widget.prev_week_btn.isEnabled() is False
+    assert widget.next_week_btn.isEnabled() is False
+    assert widget.calendar_hint.isVisibleTo(widget) is False

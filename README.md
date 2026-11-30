@@ -94,9 +94,13 @@ you think of them.
 committed by accident, while `calendar_feed.py` is tracked. Regenerate the
 address from the same settings page if one ever leaks.
 
-The panel pages a few weeks either side of today with `‹ ›` — that window is
+The panel pages eight weeks either side of today with `‹ ›` — that window is
 `WEEKS_BACK`/`WEEKS_AHEAD` in `calendar_feed.py`, and the widget still fetches
-nothing: it only moves within the weeks the collector already wrote. Weeks run
+nothing: it only moves within the weeks the collector already wrote, stopping
+dead at each end rather than wrapping. Widening it costs cache size and parse
+time: 17 weeks of three busy calendars measured 374 KB and well under a second,
+against 210 KB for the 9 weeks it used to hold. `MAX_EVENTS` bounds that cache
+per feed across the whole window, so it has to be raised alongside the window. Weeks run
 Sunday→Saturday (`week_bounds`, plus `_week_start_of_today` in the widget).
 
 Recurring events, cancelled occurrences and multi-day all-day events are all
