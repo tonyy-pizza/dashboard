@@ -7,9 +7,11 @@ a slightly different style still match.
 """
 
 import datetime as dt
+import sys
 
 import pytest
 
+import journal_store
 from journal_store import JournalStore, heading_date, heading_month, heading_year
 
 HEADER = "#+TITLE: Journal\n#+NOTETAKER: skip\n"
@@ -347,3 +349,23 @@ def test_a_bad_rating_is_still_a_value_error(store):
     with pytest.raises(ValueError) as caught:
         store.write_entry(dt.date(2026, 8, 16), 99, "body")
     assert not isinstance(caught.value, journal_store.JournalUnavailable)
+
+
+# ── setup hints ──────────────────────────────────────────────────────
+
+def test_the_orgparse_hint_names_this_interpreter():
+    """The journal runs inside the widget. A bare `py` in the hint points at
+    the Windows launcher's default install instead, so following it could
+    install orgparse where the widget can't see it — and the panel would just
+    repeat the same message."""
+    assert sys.executable in journal_store.MISSING_ORGPARSE
+    assert "orgparse" in journal_store.MISSING_ORGPARSE
+
+
+def test_a_missing_orgparse_is_reported_as_unavailable(monkeypatch, store):
+    monkeypatch.setattr(journal_store, "orgparse", None)
+
+    with pytest.raises(journal_store.JournalUnavailable) as caught:
+        store.read_all()
+
+    assert sys.executable in str(caught.value)

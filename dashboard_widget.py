@@ -84,7 +84,14 @@ except Exception as import_error:          # reported by main(), see below
 else:
     STARTUP_ERROR = None
 
-PYTHON_EXE = "py"
+# The interpreter the collector subprocess runs under. This used to be the
+# `py` launcher, which resolves to whichever install Windows has registered
+# as *default* — not necessarily the one running this widget. That split two
+# halves of one app across two sets of site-packages, so a dependency
+# pip-installed for the widget could be invisible to the collector and vice
+# versa, and the panels just reported it as unconfigured. Our own interpreter
+# keeps both on one set: install a dependency once and both see it.
+PYTHON_EXE = sys.executable
 BASE_W = 1000            # design reference width for proportional scaling
 VERSION = "v3.0"
 AUTO_REFRESH_MINUTES = 20
@@ -278,9 +285,11 @@ class FontScaler:
 def no_window_kwargs() -> dict:
     """Keep a spawned console program from flashing a window.
 
-    `py` is the console launcher, so Windows gives it a console of its own
-    even though our output is piped and the parent is `pythonw` with no
-    console to inherit. CREATE_NO_WINDOW suppresses that; on anything else
+    A console interpreter — python.exe, or the `py` launcher — gets a console
+    of its own even though our output is piped and the parent is `pythonw`
+    with no console to inherit. CREATE_NO_WINDOW suppresses that. It is a
+    no-op when the parent is already pythonw.exe, which is the usual case now
+    that the collector inherits our interpreter, and on anything but Windows
     there's nothing to suppress.
     """
     if sys.platform != "win32":
@@ -1952,8 +1961,15 @@ class DashboardWidget(QWidget):
 
         if data.get("needs_setup"):
             steps = data.get("setup_steps") or []
+            # needs_setup covers two unrelated causes — no URL configured, and
+            # the iCal parser not installed — and they want different fixes.
+            # Showing the steps alone sent a missing `icalendar` back to the
+            # URL instructions, which is no help when the URL is already set,
+            # so the reason leads and the steps follow it.
+            reason = data.get("error")
             self.calendar_hint.setText(
-                "google calendar isn't connected yet — one-time setup:  "
+                (f"calendar unavailable: {soft_wrap(reason)} — setup:  " if reason
+                 else "the calendar isn't connected yet — one-time setup:  ")
                 + "  ·  ".join(f"{i}. {step}" for i, step in enumerate(steps, 1)))
             self.calendar_hint.show()
         elif data.get("error"):

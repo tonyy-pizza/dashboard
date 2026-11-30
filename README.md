@@ -21,15 +21,29 @@ panels are gone, and so is the News RSS panel.
 
 ## Setup
 
+Install into **the interpreter your startup shortcut uses**, not whatever `py`
+happens to resolve to:
+
 ```
-py -m pip install PyQt6 orgparse yfinance requests
-py -m pip install icalendar recurring-ical-events   # calendar only
+<that python> -m pip install -r requirements.txt
 ```
+
+To find it: right-click the shortcut → Properties → Target. `python.exe` and
+`pythonw.exe` inside one install share `site-packages`, so either answers for
+both.
+
+This matters because `py` is the Windows *launcher* — it runs whichever install
+is registered as default, which need not be the one behind your shortcut. The
+widget used to spawn the collector with a bare `py`, so the two halves of the
+dashboard could end up on two separate sets of `site-packages`: a package
+installed for one was invisible to the other, and the panel reported it as
+unconfigured rather than uninstalled. The widget now spawns the collector with
+its own interpreter, so one install covers everything.
 
 `orgparse` reads and writes the journal datetree; `icalendar` and
 `recurring-ical-events` parse the calendar feed. Both are optional in the same
-way: if a package is missing, its panel says so and the rest of the dashboard
-still starts.
+way: if a package is missing, its panel now says which package and which
+interpreter needs it, and the rest of the dashboard still starts.
 
 Paths live in `paths.py`. They default to the real joputer locations and can
 be pointed elsewhere with `DASHBOARD_DATA_DIR` / `DASHBOARD_NOTES_DIR` (that's

@@ -7,6 +7,7 @@ into the read-only panels without blowing up.
 
 import datetime as dt
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -460,8 +461,35 @@ def test_calendar_setup_notice_is_shown(widget):
 
     widget._load_cache()
 
-    assert "one-time setup" in widget.calendar_hint.text()
+    assert "missing credentials" in widget.calendar_hint.text()
     assert "enable the api" in widget.calendar_hint.text()
+
+
+def test_a_missing_parser_is_not_reported_as_an_unset_url(widget):
+    """needs_setup used to render the URL steps and nothing else, so an
+    uninstalled icalendar told you to go and paste the URL you already had."""
+    write_cache({"generated_at": "2026-08-16T09:30:00",
+                 "calendar": {"error": "No module named 'icalendar' — "
+                                       "pip install icalendar",
+                              "needs_setup": True,
+                              "setup_steps": ["copy the secret address",
+                                              "paste it as ICAL_URL"]}})
+
+    widget._load_cache()
+
+    assert "icalendar" in widget.calendar_hint.text()
+    assert widget.calendar_hint.isVisibleTo(widget) is True
+
+
+def test_a_setup_notice_without_a_reason_still_lists_the_steps(widget):
+    write_cache({"generated_at": "2026-08-16T09:30:00",
+                 "calendar": {"needs_setup": True,
+                              "setup_steps": ["copy the secret address"]}})
+
+    widget._load_cache()
+
+    assert "isn't connected yet" in widget.calendar_hint.text()
+    assert "copy the secret address" in widget.calendar_hint.text()
 
 
 def test_failed_collector_fields_render_as_messages(widget):
@@ -769,6 +797,24 @@ def test_the_collector_is_spawned_without_a_console(monkeypatch):
     runner._run()
 
     assert seen.get("creationflags") == 0x08000000
+
+
+def test_the_collector_runs_under_our_own_interpreter(monkeypatch):
+    """`py` resolves to whichever install Windows calls default, which need
+    not be the one running the widget — and then each half of the dashboard
+    sees its own site-packages."""
+    seen = {}
+
+    class Result:
+        returncode = 0
+        stderr = ""
+
+    monkeypatch.setattr(dw.subprocess, "run",
+                        lambda *args, **kwargs: seen.update(argv=args[0]) or Result())
+
+    dw.CollectorRunner()._run()
+
+    assert seen["argv"][0] == sys.executable
 
 
 # ── calendar sync status ─────────────────────────────────────────────

@@ -1,6 +1,7 @@
 """Calendar shaping — parsing a real .ics without going near the network."""
 
 import datetime as dt
+import sys
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -249,6 +250,14 @@ def test_missing_parser_reports_setup_needed(monkeypatch):
 
     assert payload["needs_setup"] is True
     assert "pip install" in payload["error"]
+
+
+def test_the_parser_hint_names_this_interpreter():
+    """A bare `py` sends you to the launcher's default install, which may not
+    be the one that just failed to import icalendar."""
+    assert sys.executable in calendar_feed.PIP_HINT
+    assert "icalendar" in calendar_feed.PIP_HINT
+    assert "recurring-ical-events" in calendar_feed.PIP_HINT
 
 
 def test_fetch_failure_is_reported_without_the_setup_banner(monkeypatch):

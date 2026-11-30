@@ -29,6 +29,7 @@ survives untouched.
 
 import datetime as dt
 import re
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -45,7 +46,12 @@ RATING_PROPERTY = "RATING"
 MIN_RATING = 1.0
 MAX_RATING = 10.0
 
-MISSING_ORGPARSE = "journal needs orgparse — run: py -m pip install orgparse"
+# Name the interpreter that needs the package. A bare `py` points at the
+# Windows launcher's default install, which is not necessarily the one running
+# the widget — so following that hint could install orgparse somewhere the
+# journal still can't see it, and the panel would repeat the same message.
+MISSING_ORGPARSE = (f'journal needs orgparse — run: "{sys.executable}" '
+                    f'-m pip install orgparse')
 
 
 class JournalUnavailable(RuntimeError):

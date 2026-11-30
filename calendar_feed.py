@@ -36,7 +36,10 @@ SETUP_STEPS = [
     f"paste it as ICAL_URL in calendar_feed.py, or into {ICAL_URL_PATH}",
 ]
 
-PIP_HINT = "pip install icalendar recurring-ical-events"
+# Same reasoning as the journal's orgparse hint: name the interpreter, since
+# a bare `py` may resolve to a different install than the one running this.
+PIP_HINT = (f'run: "{sys.executable}" -m pip install icalendar '
+            f'recurring-ical-events')
 
 FETCH_ATTEMPTS = 3
 FETCH_TIMEOUT = 30

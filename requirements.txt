@@ -1,0 +1,33 @@
+# The dashboard is two processes, and until recently they could end up running
+# under two different Python installs — the widget under whatever pythonw.exe
+# its shortcut pointed at, the collector under the `py` launcher's default.
+# Packages installed for one were invisible to the other, which the panels
+# reported as "not configured" rather than "not installed". The widget now
+# spawns the collector with its own interpreter, so one install is enough:
+#
+#     <the python your shortcut uses> -m pip install -r requirements.txt
+#
+# Check what a given interpreter already has with:
+#
+#     <that python> -m pip list
+
+# ── widget (dashboard_widget.py) ─────────────────────────────────────
+PyQt6
+orgparse                  # journal panel: reads/writes journal.org
+
+# ── collector (collector.py) ─────────────────────────────────────────
+requests
+yfinance                  # sector performance
+
+# ── collector, calendar panel (calendar_feed.py) ─────────────────────
+# Easy to miss: these were a separate install line in the README, and without
+# them the calendar reports itself as unconnected even with a valid iCal URL.
+icalendar
+recurring-ical-events
+
+# ── optional: two-way Google <-> Outlook sync (calendar_sync.py) ─────
+# The dashboard runs fine without these; the read-only calendar panel above
+# does not need them.
+# msal
+# google-api-python-client
+# google-auth-oauthlib
