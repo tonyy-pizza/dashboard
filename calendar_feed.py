@@ -745,10 +745,19 @@ def check() -> int:
         print(f"  parse ... FAILED — {payload['error']}")
         return 1
 
+    by_label = {label: text for label, text in fetched}
+    weeks_window = payload.get("weeks") or []
     for summary in payload.get("feeds", []):
-        print(f"  parse ... {summary['calendar'] or 'calendar'}: "
+        label = summary["calendar"]
+        print(f"  parse ... {label or 'calendar'}: "
               f"{summary['events_in_feed']} events in the feed, "
               f"{summary['events_drawn']} drawn in the window")
+        # "N in the feed, 0 drawn" is the one summary that leaves you no
+        # wiser: the feed is plainly readable, so the events must be
+        # somewhere — just not here. Say where.
+        if summary["events_in_feed"] and not summary["events_drawn"]:
+            for line in _locate_events(by_label.get(label, ""), weeks_window):
+                print(f"            {line}")
 
     total = payload.get("events_in_feed", 0)
     this_week = sum(len(day["events"]) for day in payload["days"])
@@ -798,6 +807,64 @@ def check() -> int:
         for i, step in enumerate(SHARED_SETUP_STEPS, 1):
             print(f"    {i}. {step}")
     return 0
+
+
+# How far either side of the window to go looking when a feed draws nothing.
+LOCATE_REACH_DAYS = 730
+
+
+def _locate_events(ics_text: str, weeks) -> list:
+    """Where a feed's events actually sit, for a feed that drew none.
+
+    Expanding over a couple of years either side answers the only question
+    worth asking at that point — are they in the past, the far future, or
+    nowhere at all — which the raw DTSTARTs cannot, since a weekly meeting
+    first scheduled years ago recurs into today.
+    """
+    if not ics_text or not weeks:
+        return []
+    first = dt.date.fromisoformat(weeks[0]["week_start"])
+    last = dt.date.fromisoformat(weeks[-1]["week_end"])
+    try:
+        icalendar, recurring_ical_events = _ical_modules()
+        calendar = icalendar.Calendar.from_ical(ics_text)
+        occurrences = recurring_ical_events.of(calendar).between(
+            first - dt.timedelta(days=LOCATE_REACH_DAYS),
+            last + dt.timedelta(days=LOCATE_REACH_DAYS))
+    except Exception as e:
+        return [f"could not work out where they are: {e}"]
+
+    found = []
+    for occurrence in list(occurrences)[:MAX_EVENTS]:
+        value = _value(occurrence.get("DTSTART"))
+        if value is None:
+            continue
+        day = value.date() if isinstance(value, dt.datetime) else value
+        found.append((day, _text(occurrence.get("SUMMARY")) or "(no title)"))
+    if not found:
+        return ["nothing anywhere within two years of the window either — the "
+                "entries are",
+                "cancelled, or dated outside it entirely. This is not a window "
+                "you can widen",
+                "your way out of; check the address is the calendar the events "
+                "are on."]
+    found.sort()
+    earliest, latest = found[0][0], found[-1][0]
+    before = sum(1 for day, _ in found if day < first)
+    after = sum(1 for day, _ in found if day > last)
+    where = (f"all {before} before it" if before == len(found)
+             else f"all {after} after it" if after == len(found)
+             else f"{before} before it, {after} after it")
+    lines = [f"none in the window ({first} → {last}); they run "
+             f"{earliest} → {latest}, {where}.",
+             "nearest either side:"]
+    nearest_before = [f for f in found if f[0] < first][-3:]
+    nearest_after = [f for f in found if f[0] > last][:3]
+    for day, name in nearest_before + nearest_after:
+        gap = (first - day).days if day < first else (day - last).days
+        side = "before" if day < first else "after"
+        lines.append(f"  {day}  {name[:46]}  ({gap} days {side})")
+    return lines
 
 
 def _describe(event) -> str:

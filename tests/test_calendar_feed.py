@@ -656,3 +656,70 @@ def test_a_doubled_extension_in_the_old_location_is_found_too(monkeypatch, tmp_p
 
     with pytest.raises(calendar_feed.CalendarSetupNeeded, match="doubled .txt"):
         calendar_feed.resolve_feeds()
+
+
+# ── where did my events go? ──────────────────────────────────────────
+#
+# "N events in the feed, 0 drawn in the window" is the one summary that
+# leaves you no wiser: the feed plainly read, so the events exist somewhere.
+# Without saying where, the only move left is widening the window and hoping.
+
+def locate(ics_text, today=THAT_WEEK):
+    payload = calendar_feed.collect_calendar(today=today, ics_text=ics_text)
+    return "\n".join(calendar_feed._locate_events(ics_text, payload["weeks"]))
+
+
+def test_events_entirely_in_the_past_are_located(monkeypatch):
+    """The shape a stale or wrong Google calendar takes: it reads fine, every
+    event is months old, and the panel is empty with no explanation."""
+    old = ics(*[timed(f"old {i}", f"2025010{i}T090000", f"2025010{i}T100000",
+                      extra=f"UID:g{i}\n") for i in range(1, 6)])
+
+    report = locate(old)
+
+    assert "none in the window" in report
+    assert "all 5 before it" in report
+    assert "2025-01-01" in report          # the span it actually covers
+    assert "days before" in report         # and how far off the nearest is
+
+
+def test_events_entirely_in_the_future_are_located(monkeypatch):
+    future = ics(timed("far off", "20280301T090000", "20280301T100000",
+                       extra="UID:f1\n"))
+
+    report = locate(future)
+
+    assert "all 1 after it" in report
+    assert "days after" in report
+
+
+def test_events_either_side_of_the_window_are_counted_separately():
+    straddling = ics(
+        timed("before", "20250601T090000", "20250601T100000", extra="UID:b\n"),
+        timed("after", "20270601T090000", "20270601T100000", extra="UID:a\n"))
+
+    report = locate(straddling)
+
+    assert "1 before it, 1 after it" in report
+
+
+def test_a_feed_whose_events_are_nowhere_near_says_to_check_the_address():
+    """Beyond the reach of any window the panel could page to, widening is
+    not the fix and saying 'they are N days away' would imply it is."""
+    miles_off = ics(timed("ancient", "20100101T090000", "20100101T100000",
+                          extra="UID:x\n"))
+
+    report = locate(miles_off)
+
+    assert "not a window you can widen" in report
+    assert "check the address" in report
+
+
+def test_a_feed_that_drew_events_is_not_second_guessed():
+    """The locating only runs for a feed that drew nothing — it is an
+    explanation, not a report on every healthy feed."""
+    payload = collect_feeds(("Work", ics(timed("standup", "20260810T090000",
+                                               "20260810T093000",
+                                               extra="UID:o1\n"))))
+
+    assert payload["feeds"][0]["events_drawn"] == 1
