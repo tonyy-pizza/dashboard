@@ -1127,3 +1127,68 @@ def test_a_cache_without_a_window_leaves_the_arrows_dead(widget):
     assert widget.prev_week_btn.isEnabled() is False
     assert widget.next_week_btn.isEnabled() is False
     assert widget.calendar_hint.isVisibleTo(widget) is False
+
+
+# ── an empty week on screen is not an empty calendar ─────────────────
+#
+# The panel opens on today's week. When the feeds are healthy but this week
+# happens to be quiet, an empty grid with no message is indistinguishable
+# from the calendar having silently stopped working — and the events are one
+# click away the whole time.
+
+def test_an_empty_current_week_points_at_the_other_weeks(widget):
+    write_window(weeks_back=2, weeks_ahead=2, event_week=2, summary="later on")
+    widget._load_cache()
+
+    assert widget.calendar_hint.isVisibleTo(widget) is True
+    text = widget.calendar_hint.text()
+    assert "nothing on this week" in text
+    assert "1 event in the other weeks" in text   # singular, and counted
+
+
+def test_paging_to_a_quiet_week_yourself_is_not_nagged_about(widget):
+    """Choosing to look at an empty week is not a problem worth a message."""
+    write_window(weeks_back=2, weeks_ahead=2, event_week=0, summary="this week")
+    widget._load_cache()
+    assert widget.calendar_hint.isVisibleTo(widget) is False
+
+    widget._step_week(1)                          # deliberately somewhere empty
+
+    assert widget.calendar_hint.isVisibleTo(widget) is False
+
+
+def test_a_week_with_events_says_nothing(widget):
+    write_window(weeks_back=2, weeks_ahead=2, event_week=0, summary="standup")
+    widget._load_cache()
+
+    assert widget.calendar_hint.isVisibleTo(widget) is False
+
+
+def test_a_window_with_no_events_at_all_sends_you_to_the_diagnostic(widget):
+    """Feeds read fine, nothing anywhere in them. The panel cannot tell a
+    quiet quarter from the wrong calendar; calendar_feed.py can."""
+    write_window(weeks_back=2, weeks_ahead=2, event_week=None)
+    widget._load_cache()
+
+    text = widget.calendar_hint.text()
+    assert "no events in the 5 weeks collected" in text
+    assert "py calendar_feed.py" in text
+
+
+def test_the_empty_week_hint_does_not_mask_a_stale_collector(widget):
+    """A cache from a previous week is the more urgent of the two."""
+    stale_start = (dt.date.fromisoformat(dw._week_start_of_today())
+                   - dt.timedelta(weeks=1))
+    weeks = [{"week_start": stale_start.isoformat(),
+              "week_end": (stale_start + dt.timedelta(days=6)).isoformat(),
+              "days": [{"date": (stale_start + dt.timedelta(days=i)).isoformat(),
+                        "events": []} for i in range(7)]}]
+    write_cache({"generated_at": "2026-08-16T09:30:00",
+                 "calendar": {"week_start": weeks[0]["week_start"],
+                              "week_end": weeks[0]["week_end"],
+                              "days": weeks[0]["days"],
+                              "weeks": weeks, "current_week": 0}})
+
+    widget._load_cache()
+
+    assert "hasn't run since" in widget.calendar_hint.text()

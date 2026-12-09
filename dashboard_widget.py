@@ -2231,7 +2231,7 @@ class DashboardWidget(QWidget):
         self.prev_week_btn.setEnabled(bool(weeks) and index > 0)
         self.next_week_btn.setEnabled(bool(weeks) and index < len(weeks) - 1)
         self.today_btn.setEnabled(self._week_offset != 0)
-        self._set_calendar_hint(data)
+        self._set_calendar_hint(data, week)
 
     def _set_week_caption(self, start, end):
         try:
@@ -2247,10 +2247,20 @@ class DashboardWidget(QWidget):
             span += f"  ·  {self._week_offset:+d} week{plural}"
         self.calendar_caption.setText(span)
 
-    def _set_calendar_hint(self, data):
-        # Always about the feed as a whole, never the week on screen: paging
-        # to a quiet week is not a problem worth a message.
+    @staticmethod
+    def _events_in(week) -> int:
+        return sum(len(day.get("events") or [])
+                   for day in (week or {}).get("days") or [])
+
+    def _set_calendar_hint(self, data, week=None):
+        # Mostly about the feed as a whole rather than the week on screen —
+        # paging to a quiet week deliberately is not worth a message. The one
+        # exception is the week you did not choose: landing on today's week
+        # with nothing on it, while the events sit a page away, is
+        # indistinguishable from the calendar being broken.
         collected_for = data.get("week_start")
+        weeks = data.get("weeks") or []
+        in_window = sum(self._events_in(w) for w in weeks) if weeks else None
         if data.get("needs_setup"):
             steps = data.get("setup_steps") or []
             # needs_setup covers unrelated causes — no URL configured, the
@@ -2279,6 +2289,22 @@ class DashboardWidget(QWidget):
             self.calendar_hint.setText(
                 f"collected for the week of {collected_for} — "
                 "the collector hasn't run since")
+        elif in_window == 0:
+            # Every feed read, and not one event anywhere in the weeks that
+            # were collected. The panel cannot tell whether that is a quiet
+            # quarter or the wrong calendar, but the diagnostic can.
+            self.calendar_hint.setText(
+                f"no events in the {len(weeks)} weeks collected — run: "
+                "py calendar_feed.py   (it says where the events actually are)")
+        elif (self._week_offset == 0 and week is not None
+              and not self._events_in(week) and in_window):
+            # Only for today's week, and only when there is something to page
+            # to: an empty grid with the events one click away reads as the
+            # calendar having silently stopped working.
+            plural = "s" if in_window != 1 else ""
+            self.calendar_hint.setText(
+                f"nothing on this week — {in_window} event{plural} in the "
+                f"other weeks collected; page with  ‹  ›")
         else:
             self.calendar_hint.hide()
             return
